@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gran Premio de Cumple — Asignador de equipos F1</title>
+  <style>
+    :root{ --bg:#0b0b0f; --panel:#15151b; --text:#e9e9ef; --muted:#a8a8b4; --accent:#ffffff; --border:#2a2a33 }
+    *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;background:var(--bg);color:var(--text)}
+    .wrap{max-width:680px;margin:0 auto;padding:24px}
+    .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    h1{margin:0 0 8px;font-size:clamp(24px,4vw,34px)} h2{margin:8px 0 0}
+    p{color:var(--muted);margin:8px 0}
+    label{display:block;font-size:14px;margin:10px 0 6px}
+    input{width:100%;padding:12px 14px;background:#0e0e13;border:1px solid var(--border);border-radius:12px;color:var(--text)}
+    button{cursor:pointer;border:0;border-radius:14px;padding:12px 16px;font-weight:700}
+    .btn{background:var(--accent);color:#121214} .btn:disabled{opacity:.6;cursor:not-allowed}
+    .btn-secondary{background:#0e0e13;color:var(--text);border:1px solid var(--border)}
+    .center{text-align:center}
+    .small{font-size:12px;color:var(--muted)}
+    .stack{display:grid;gap:14px}
+    .row{display:flex;gap:10px;flex-wrap:wrap}
+    .tag{display:inline-block;padding:6px 10px;border:1px solid var(--border);border-radius:999px;font-size:12px;color:var(--muted)}
+    footer{margin-top:18px;text-align:center}
+    a{color:#b5b5ff}
+    .mt{margin-top:12px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="center">
+      <h1>Gran Premio de Cumple 🎂🏁</h1>
+      <p>Ingresá tu nombre y te asignamos un equipo de Fórmula 1.</p>
+    </header>
+
+    <main class="card" id="app"></main>
+
+    <footer class="small">
+      <a href="#admin">Admin</a> · Hecho por el capo Damian
+    </footer>
+  </div>
+
+  <script>
+    // === CONFIGURACIÓN RÁPIDA ===
+    const DEFAULT_ENDPOINT_URL = "https://script.google.com/macros/s/AKfycbzlU0H5JQKUme-mL37Y64_zRPsBP9BErqpDjreN02OgAUZVHQb2VAgEQn7GllFFAq68RQ/exec";
+    const DEFAULT_ADMIN_TOKEN  = "";
+
+    // Equipos de Fórmula 1
+    const F1_TEAMS = [
+      "Ferrari","McLaren","Red Bull","Aston Martin","Mercedes",
+      "Alpin","Racing Bull","Williams","Haas","Kick Sauber",
+    ];
+
+    // Estado
+    const state = {
+      mode: location.hash === '#admin' ? 'admin' : 'user',
+      endpoint: localStorage.getItem('f1_endpoint_url') || DEFAULT_ENDPOINT_URL,
+      token: localStorage.getItem('f1_admin_token') || DEFAULT_ADMIN_TOKEN,
+      assigned: null,
+      submitting: false,
+      log: ''
+    };
+
+    // Cargar asignación local si existe
+    try {
+      const saved = localStorage.getItem('f1_assigned');
+      if (saved) state.assigned = JSON.parse(saved);
+    } catch {}
+
+    // Utilidades
+    function normName(s){
+      return (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim().replace(/\s+/g,' ');
+    }
+    function hashNameToTeam(name){ // fallback si no hay backend
+      let h=5381; const str=normName(name);
+      for(let i=0;i<str.length;i++){ h=((h<<5)+h)+str.charCodeAt(i); h|=0; }
+      const idx=Math.abs(h)%F1_TEAMS.length; return F1_TEAMS[idx];
+    }
+    function setEndpoint(v){ state.endpoint = v; localStorage.setItem('f1_endpoint_url', v); render(); }
+    function setToken(v){ state.token = v; localStorage.setItem('f1_admin_token', v); }
+
+    // Paletas por escudería
+    function getTeamTheme(team){
+      const THEMES = {
+        "Ferrari":       { bg:"#1a0000", border:"#400000", accent:"#c00000", text:"#ffdddd" },
+        "McLaren":       { bg:"#1f1400", border:"#4a2a00", accent:"#ff8700", text:"#ffe9cc" },
+        "Red Bull":      { bg:"#0f1326", border:"#223066", accent:"#ffcc00", text:"#ffeeb3" },
+        "Aston Martin":  { bg:"#001f1d", border:"#0b3a37", accent:"#00a389", text:"#d6fff6" },
+        "Mercedes":      { bg:"#001f1e", border:"#0a3d3b", accent:"#00a19b", text:"#d7fffb" },
+        "Alpin":         { bg:"#081233", border:"#1a2f7a", accent:"#3fa7ff", text:"#d6e9ff" }, // Alpine
+        "Racing Bull":   { bg:"#020b26", border:"#102155", accent:"#5478ff", text:"#d6e0ff" },
+        "Williams":      { bg:"#041b2a", border:"#0b3b59", accent:"#00a3e0", text:"#d6f3ff" },
+        "Haas":          { bg:"#2a0a0a", border:"#551414", accent:"#d71920", text:"#ffd6d8" },
+        "Kick Sauber":   { bg:"#001a12", border:"#003524", accent:"#00e65a", text:"#d6ffe7" }
+      };
+      return THEMES[team] || { bg:"#0f0f15", border:"#2a2a33", accent:"#ffffff", text:"#e9e9ef" };
+    }
+
+    // Enviar nombre → backend asigna (o devuelve el ya existente)
+    async function submitName(name){
+      if (!name || state.submitting || state.assigned) return;
+
+      const payload = {
+        name: ('' + name).trim(),
+        ts: new Date().toISOString(),
+        ua: navigator.userAgent
+      };
+
+      state.submitting = true;
+      render();
+
+      try {
+        if (state.endpoint && state.endpoint.startsWith('http')) {
+          // text/plain evita preflight/CORS cuando abrís como file://
+          const res = await fetch(state.endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload)
+          });
+
+          const text = await res.text();
+          let data = {};
+          try { data = JSON.parse(text); } catch { data = {}; }
+
+          const team = data.team || hashNameToTeam(payload.name);
+          state.assigned = { name: payload.name, team, ts: payload.ts };
+          localStorage.setItem('f1_assigned', JSON.stringify(state.assigned));
+          render();
+          return;
+        }
+
+        // Fallback local
+        const team = hashNameToTeam(payload.name);
+        state.assigned = { name: payload.name, team, ts: payload.ts };
+        localStorage.setItem('f1_assigned', JSON.stringify(state.assigned));
+        render();
+
+      } catch (e) {
+        console.error(e);
+        const team = hashNameToTeam(payload.name);
+        state.assigned = { name: payload.name, team, ts: payload.ts };
+        localStorage.setItem('f1_assigned', JSON.stringify(state.assigned));
+        render();
+      } finally {
+        state.submitting = false;
+      }
+    }
+
+    async function downloadCSV(){
+      state.log = '';
+      if (!state.endpoint || !state.endpoint.startsWith('http')){ state.log = '⚠️ Configurá primero la URL del Web App.'; return render(); }
+      try{
+        const url = state.endpoint + '?mode=list&token=' + encodeURIComponent(state.token);
+        const res = await fetch(url);
+        const text = await res.text();
+        if (text === 'UNAUTHORIZED'){ state.log = '❌ Token incorrecto.'; return render(); }
+        const blob = new Blob([text], {type:'text/csv;charset=utf-8'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'asignaciones_f1_'+ new Date().toISOString().slice(0,10) + '.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+        state.log = '✅ CSV descargado.'; render();
+      }catch(err){ console.error(err); state.log = '❌ Error descargando el CSV.'; render(); }
+    }
+
+    function resetDemo(){ localStorage.removeItem('f1_assigned'); state.assigned=null; render(); }
+
+    // Render
+    function render(){
+      const app = document.getElementById('app');
+      if (state.mode === 'admin'){
+        app.innerHTML = `
+          <div class="stack">
+            <h2>Panel Admin</h2>
+            <div>
+              <label>ENDPOINT_URL (Apps Script Web App)</label>
+              <input id="endpoint" value="${state.endpoint||''}">
+            </div>
+            <div>
+              <label>ADMIN_TOKEN</label>
+              <input id="token" value="${state.token||''}">
+            </div>
+            <div class="row">
+              <button class="btn" id="btnCsv">Descargar CSV</button>
+              <a class="btn-secondary" href="#">Ir a Modo Invitado</a>
+            </div>
+            ${state.log ? `<p class="small">${state.log}</p>` : ''}
+            <p class="small">Los equipos se reparten equilibrados: el mismo nombre recibe siempre el mismo equipo.</p>
+          </div>`;
+        document.getElementById('endpoint').oninput = (e)=> setEndpoint(e.target.value);
+        document.getElementById('token').oninput = (e)=> setToken(e.target.value);
+        document.getElementById('btnCsv').onclick = downloadCSV;
+        return;
+      }
+
+      // Modo invitado
+      app.innerHTML = state.assigned ? (() => {
+        const theme = getTeamTheme(state.assigned.team);
+        return `
+          <div class="center">
+            <p class="small">¡Listo!</p>
+            <h2>${state.assigned.name}</h2>
+            <p>te tocó el equipo</p>
+
+            <div class="row center" style="justify-content:center;gap:8px;margin-top:6px">
+              <span style="font-size:28px;font-weight:800;color:${theme.accent}">${state.assigned.team}</span> <span>🏎️</span>
+            </div>
+
+            <div class="card" style="
+              text-align:center;margin-top:16px;padding:16px;border-radius:12px;
+              border:1px solid ${theme.border};
+              background: linear-gradient(180deg, ${theme.bg} 0%, rgba(0,0,0,0.3) 100%);
+              color:${theme.text};
+            ">
+              <p style="margin:0 0 8px; font-weight:800; color:${theme.accent}">ESTE ES TU EQUIPO PARA EL CUMPLE DE VALEN Y DAMI</p>
+              <p style="margin:0 0 8px;">ES TEMÁTICA FÓRMULA 1</p>
+              <p style="margin:0 0 12px;">
+                Vas a tener que investigar sobre tu equipo y sobre la Fórmula 1 en general
+                para tener ventaja en los jueguitos que se hagan.
+              </p>
+              <p style="margin:0 0 6px;">La parte que les gusta…</p>
+              <p style="margin:0;">
+                Tienen que ir lookeados con los colores y estilos de su equipo.
+                <br>(No hace falta que te disfraces, aunque sería increíble)
+              </p>
+            </div>
+
+            <button class="btn-secondary mt" onclick="(${resetDemo.toString()})()">(repetir demo en este dispositivo)</button>
+
+            <div class="mt">
+              ${F1_TEAMS.map(t=>`<span class="tag" style="border-color:${getTeamTheme(t).border};color:${getTeamTheme(t).accent}">${t}</span>`).join(' ')}
+            </div>
+          </div>
+        `;
+      })() : `
+        <div class="stack">
+          <label>Tu nombre</label>
+          <input id="name" maxlength="80" placeholder="Ej: Nombre Apellido" />
+          <button id="go" class="btn">${state.submitting? 'Asignando...' : '¡Quiero mi equipo!'}</button>
+          ${!state.endpoint || !state.endpoint.startsWith('http') ? `<p class="small">*Tip: configurá el Web App para guardar en Google Sheets.</p>`:''}
+        </div>`;
+      const go = document.getElementById('go');
+      if (go) go.onclick = ()=> submitName(document.getElementById('name').value);
+    }
+
+    window.addEventListener('hashchange', ()=>{ state.mode = location.hash === '#admin' ? 'admin' : 'user'; render(); });
+    render();
+  </script>
+</body>
+</html>
